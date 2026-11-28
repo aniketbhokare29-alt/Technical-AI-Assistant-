@@ -97,7 +97,8 @@ with st.sidebar:
     st.divider()
     st.markdown("**Document knowledge base**")
     st.caption(
-        "Upload PDF or TXT files. Text is sent to Gemini for embeddings and is kept in this session."
+        "Select PDF or TXT files, then add them to the knowledge base before asking questions. "
+        "Document text is sent to Gemini for search and kept in this session."
     )
     uploaded_files = st.file_uploader(
         "Choose technical documents",
@@ -107,6 +108,21 @@ with st.sidebar:
         key="rag_document_upload",
         help="PDF and UTF-8 TXT files, up to 20 MB each.",
     )
+    pending_uploads = [
+        uploaded_file
+        for uploaded_file in uploaded_files or []
+        if document_id(
+            safe_display_name(uploaded_file.name), uploaded_file.getvalue()
+        )
+        not in st.session_state.uploaded_documents
+    ]
+    if pending_uploads and not settings.google_api_key:
+        st.warning("Configure your Gemini API key before adding documents.")
+    elif pending_uploads:
+        st.info(
+            "Your file is selected, but it is not available to the chat yet. "
+            "Click **Add selected documents** below and wait for the success message."
+        )
     if st.button(
         "＋ Add selected documents",
         width="stretch",
@@ -138,7 +154,7 @@ with st.sidebar:
                         )
                         added_count += 1
                     except (DocumentProcessingError, RAGServiceError, ValueError) as exc:
-                        st.text(f"Could not add {uploaded_file.name}: {exc}")
+                        st.error(f"Could not add {uploaded_file.name}: {exc}")
             if added_count:
                 st.session_state.rag_index, st.session_state.rag_index_documents = (
                     build_faiss_index(st.session_state.uploaded_documents)
