@@ -18,6 +18,7 @@ class Settings:
 
     google_api_key: str
     gemini_model: str
+    gemini_embedding_model: str
     data_dir: Path
 
     @classmethod
@@ -26,6 +27,9 @@ class Settings:
         return cls(
             google_api_key=os.getenv("GOOGLE_API_KEY", "").strip(),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip(),
+            gemini_embedding_model=os.getenv(
+                "GEMINI_EMBEDDING_MODEL", "gemini-embedding-2-preview"
+            ).strip(),
             data_dir=PROJECT_ROOT / "data",
         )
 

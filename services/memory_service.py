@@ -1,4 +1,4 @@
-"""Helpers for isolated, in-memory conversation histories."""
+"""Helpers for isolated, in-memory LangChain conversation histories."""
 
 from __future__ import annotations
 
@@ -10,9 +10,13 @@ def create_history() -> list[BaseMessage]:
     return []
 
 
-def add_exchange(history: list[BaseMessage], question: str, answer: str) -> None:
+def add_exchange(
+    history: list[BaseMessage], question: str, answer: str
+) -> None:
     """Save a completed user/assistant exchange to this conversation only."""
-    history.extend([HumanMessage(content=question), AIMessage(content=answer)])
+    history.extend(
+        [HumanMessage(content=question), AIMessage(content=answer)]
+    )
 
 
 def clear_history(history: list[BaseMessage]) -> None:

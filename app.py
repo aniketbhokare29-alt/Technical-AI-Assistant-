@@ -9,11 +9,20 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from chatbot import TechnicalChatbot
 from config import settings
-from services.llm_service import AssistantResponseError, MissingAPIKeyError
+from services.llm_service import AssistantResponseError
 from services.memory_service import add_exchange, clear_history, create_history
+from services.rag_service import (
+    RAGServiceError,
+    build_faiss_index,
+    document_id,
+    index_uploaded_document,
+    retrieve_relevant_documents,
+    retrieval_query,
+)
+from utils.document_loader import DocumentProcessingError, safe_display_name
 
 
-def start_conversation() -> None:
+def start_conversation() -> str:
     """Create and activate a conversation with a clean message history."""
     conversation_id = uuid4().hex
     st.session_state.conversations[conversation_id] = {
@@ -21,10 +30,11 @@ def start_conversation() -> None:
         "history": create_history(),
     }
     st.session_state.active_conversation_id = conversation_id
+    return conversation_id
 
 
 def migrate_legacy_messages() -> None:
-    """Preserve messages from the earlier single-chat version during hot reload."""
+    """Keep messages from the earlier single-chat version during hot reload."""
     old_messages = st.session_state.pop("messages", [])
     if not old_messages:
         return
@@ -55,40 +65,24 @@ if "conversations" not in st.session_state:
     migrate_legacy_messages()
 elif st.session_state.get("active_conversation_id") not in st.session_state.conversations:
     start_conversation()
+if "uploaded_documents" not in st.session_state:
+    st.session_state.uploaded_documents = {}
+if "rag_index" not in st.session_state:
+    st.session_state.rag_index, st.session_state.rag_index_documents = (
+        build_faiss_index(st.session_state.uploaded_documents)
+    )
+
+for stored_conversation in st.session_state.conversations.values():
+    stored_history = stored_conversation.get("history", [])
+    if not isinstance(stored_history, list):
+        stored_conversation["history"] = list(
+            getattr(stored_history, "messages", [])
+        )
 
 conversation = st.session_state.conversations[
     st.session_state.active_conversation_id
 ]
 history = conversation["history"]
-
-st.markdown(
-    """
-    <style>
-      .stApp { background: #0b1020; }
-      [data-testid="stHeader"] { background: rgba(0, 0, 0, 0); }
-      [data-testid="stSidebar"] { background: #10172a; }
-      .block-container { max-width: 940px; padding-top: 1.6rem; padding-bottom: 7rem; }
-      .hero { padding: .2rem 0 .25rem; }
-      .hero h1 { margin-bottom: .2rem; letter-spacing: -.035em; }
-      .hero p { color: #b8c1d9; font-size: 1.04rem; margin-bottom: .7rem; }
-      .accent { color: #a78bfa; }
-      [data-testid="stChatMessage"] {
-        border: 1px solid rgba(148, 163, 184, .14);
-        border-radius: 16px;
-        padding: .75rem 1rem;
-        background: rgba(30, 41, 59, .45);
-        margin-bottom: .7rem;
-      }
-      div[data-testid="stChatInput"] textarea { border-radius: 14px; }
-      @media (max-width: 640px) {
-        .block-container { padding: 1rem .8rem 6rem; }
-        [data-testid="stHorizontalBlock"] { gap: .5rem; }
-        [data-testid="column"] { min-width: 100% !important; flex: 1 1 100% !important; }
-      }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
 
 with st.sidebar:
     st.markdown("## 💡 Technical AI Assistant")
@@ -104,6 +98,79 @@ with st.sidebar:
             "Copy `.env.example` to `.env`, then set `GOOGLE_API_KEY` to your "
             "Google AI Studio key. Restart the app after saving."
         )
+
+    st.divider()
+    st.markdown("**Document knowledge base**")
+    st.caption(
+        "Upload PDF or TXT files. Text is sent to Gemini for embeddings and is kept in this session."
+    )
+    uploaded_files = st.file_uploader(
+        "Choose technical documents",
+        type=["pdf", "txt"],
+        accept_multiple_files=True,
+        max_upload_size=20,
+        key="rag_document_upload",
+        help="PDF and UTF-8 TXT files, up to 20 MB each.",
+    )
+    if st.button(
+        "＋ Add selected documents",
+        width="stretch",
+        disabled=not uploaded_files or not bool(settings.google_api_key),
+    ):
+        if len(st.session_state.uploaded_documents) >= 10:
+            st.error(
+                "Remove a document before adding more. The limit is 10 documents per session."
+            )
+        else:
+            added_count = 0
+            with st.spinner("Extracting text and creating embeddings..."):
+                for uploaded_file in uploaded_files:
+                    content = uploaded_file.getvalue()
+                    try:
+                        cleaned_name = safe_display_name(uploaded_file.name)
+                        uploaded_id = document_id(cleaned_name, content)
+                        if uploaded_id in st.session_state.uploaded_documents:
+                            st.info("This file is already in the knowledge base.")
+                            continue
+                        if len(st.session_state.uploaded_documents) >= 10:
+                            st.error("The 10 document session limit has been reached.")
+                            break
+                        indexed_document = index_uploaded_document(
+                            cleaned_name, content
+                        )
+                        st.session_state.uploaded_documents[indexed_document["id"]] = (
+                            indexed_document
+                        )
+                        added_count += 1
+                    except (DocumentProcessingError, RAGServiceError, ValueError) as exc:
+                        st.text(f"Could not add {uploaded_file.name}: {exc}")
+            if added_count:
+                st.session_state.rag_index, st.session_state.rag_index_documents = (
+                    build_faiss_index(st.session_state.uploaded_documents)
+                )
+                st.success(f"Added {added_count} document(s) to the knowledge base.")
+
+    if st.session_state.uploaded_documents:
+        st.caption("Available in this session")
+        for uploaded_id, document in list(
+            st.session_state.uploaded_documents.items()
+        ):
+            document_col, remove_col = st.columns([5, 1])
+            document_col.text(
+                f"{document['name']} · {document['chunk_count']} sections"
+            )
+            if remove_col.button(
+                "×",
+                key=f"remove-document-{uploaded_id}",
+                help=f"Remove {document['name']} from this session's knowledge base.",
+            ):
+                del st.session_state.uploaded_documents[uploaded_id]
+                st.session_state.rag_index, st.session_state.rag_index_documents = (
+                    build_faiss_index(st.session_state.uploaded_documents)
+                )
+                st.rerun()
+    else:
+        st.caption("No documents added yet.")
 
     st.divider()
     new_chat_col, clear_chat_col = st.columns(2)
@@ -139,6 +206,35 @@ with st.sidebar:
             st.session_state.active_conversation_id = conversation_id
             st.rerun()
 
+st.markdown(
+    """
+    <style>
+      .stApp { background: #0b1020; }
+      [data-testid="stHeader"] { background: rgba(0, 0, 0, 0); }
+      [data-testid="stSidebar"] { background: #10172a; }
+      .block-container { max-width: 940px; padding-top: 1.6rem; padding-bottom: 7rem; }
+      .hero { padding: .2rem 0 .25rem; }
+      .hero h1 { margin-bottom: .2rem; letter-spacing: -.035em; }
+      .hero p { color: #b8c1d9; font-size: 1.04rem; margin-bottom: .7rem; }
+      .accent { color: #a78bfa; }
+      [data-testid="stChatMessage"] {
+        border: 1px solid rgba(148, 163, 184, .14);
+        border-radius: 16px;
+        padding: .75rem 1rem;
+        background: rgba(30, 41, 59, .45);
+        margin-bottom: .7rem;
+      }
+      div[data-testid="stChatInput"] textarea { border-radius: 14px; }
+      @media (max-width: 640px) {
+        .block-container { padding: 1rem .8rem 6rem; }
+        [data-testid="stHorizontalBlock"] { gap: .5rem; }
+        [data-testid="column"] { min-width: 100% !important; flex: 1 1 100% !important; }
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 header_col, conversation_col = st.columns([3, 2])
 with header_col:
     st.markdown(
@@ -153,9 +249,10 @@ st.caption("Programming · Computer science · AI · Software engineering")
 
 for message in history:
     role = "user" if message.type == "human" else "assistant"
+    content = message.text
     with st.chat_message(role, avatar="🧑‍💻" if role == "user" else "🤖"):
         st.caption("You" if role == "user" else "Technical AI Assistant")
-        st.markdown(message.text)
+        st.markdown(content)
 
 example_question = None
 if not history:
@@ -192,20 +289,45 @@ if question and question.strip():
     with st.chat_message("assistant", avatar="🤖"):
         try:
             st.caption("Technical AI Assistant")
+            retrieved_documents = []
             with st.spinner("Thinking through your question..."):
+                if st.session_state.uploaded_documents:
+                    retrieved_documents = retrieve_relevant_documents(
+                        retrieval_query(question, history),
+                        st.session_state.rag_index,
+                        st.session_state.rag_index_documents,
+                    )
                 answer = st.write_stream(
-                    TechnicalChatbot().stream_answer(question, history)
+                    TechnicalChatbot().stream_answer(
+                        question,
+                        history,
+                        retrieved_documents,
+                    )
                 )
             if not isinstance(answer, str) or not answer.strip():
                 raise AssistantResponseError("The model returned an empty response.")
             add_exchange(history, question, answer)
             if conversation["title"] == "New conversation":
                 conversation["title"] = question[:36].strip() or "Conversation"
-        except MissingAPIKeyError:
-            st.error(
-                "The Gemini API key is missing. Add `GOOGLE_API_KEY` to your "
-                "`.env` file, then restart the app."
-            )
+            if st.session_state.uploaded_documents and not retrieved_documents:
+                st.caption(
+                    "No relevant passage was found in the uploaded documents; "
+                    "this answer uses the assistant's general knowledge."
+                )
+            if retrieved_documents:
+                with st.expander("Sources from your documents", expanded=False):
+                    seen_sources = set()
+                    for document in retrieved_documents:
+                        source = document.metadata.get("source", "Uploaded document")
+                        page = document.metadata.get("page")
+                        reference = (source, page)
+                        if reference in seen_sources:
+                            continue
+                        seen_sources.add(reference)
+                        page_label = f"page {page}" if page else "text file"
+                        st.text(f"{source} · {page_label}")
+        except RAGServiceError as exc:
+            st.error(str(exc))
         except AssistantResponseError:
             st.error(
                 "Gemini could not answer this request. Check your API key, "
