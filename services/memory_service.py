@@ -13,3 +13,8 @@ def create_history() -> list[BaseMessage]:
 def add_exchange(history: list[BaseMessage], question: str, answer: str) -> None:
     """Save a completed user/assistant exchange to this conversation only."""
     history.extend([HumanMessage(content=question), AIMessage(content=answer)])
+
+
+def clear_history(history: list[BaseMessage]) -> None:
+    """Remove all turns from one conversation without touching other chats."""
+    history.clear()
