@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from collections.abc import Iterator, Sequence
+
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from config import settings
@@ -17,13 +19,13 @@ class AssistantResponseError(RuntimeError):
     """Raised when Gemini cannot produce a usable answer."""
 
 
-def generate_answer(question: str) -> str:
-    """Generate one answer to a technical question."""
+def stream_answer(
+    question: str, history: Sequence[BaseMessage] = ()
+) -> Iterator[str]:
+    """Yield response text progressively using the current conversation history."""
     if not settings.google_api_key:
         raise MissingAPIKeyError
-
-    clean_question = question.strip()
-    if not clean_question:
+    if not question.strip():
         raise ValueError("Please enter a question.")
 
     try:
@@ -32,17 +34,20 @@ def generate_answer(question: str) -> str:
             api_key=settings.google_api_key,
             max_retries=2,
         )
-        response = model.invoke(
-            [
-                SystemMessage(content=TECHNICAL_TUTOR_PROMPT),
-                HumanMessage(content=clean_question),
-            ]
-        )
+        messages = [
+            SystemMessage(content=TECHNICAL_TUTOR_PROMPT),
+            *history,
+            HumanMessage(content=question.strip()),
+        ]
+        yielded_text = False
+        for chunk in model.stream(messages):
+            text = getattr(chunk, "text", "")
+            if isinstance(text, str) and text:
+                yielded_text = True
+                yield text
+        if not yielded_text:
+            raise AssistantResponseError("The model returned an empty response.")
+    except AssistantResponseError:
+        raise
     except Exception as exc:
-        # Avoid forwarding provider exception text, which can contain request details.
         raise AssistantResponseError from exc
-
-    answer = getattr(response, "text", "")
-    if not isinstance(answer, str) or not answer.strip():
-        raise AssistantResponseError("The model returned an empty response.")
-    return answer.strip()
