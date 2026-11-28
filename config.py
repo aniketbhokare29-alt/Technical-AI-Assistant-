@@ -25,7 +25,7 @@ class Settings:
         """Read settings without printing or exposing secret values."""
         return cls(
             google_api_key=os.getenv("GOOGLE_API_KEY", "").strip(),
-            gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip(),
+            gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip(),
             data_dir=PROJECT_ROOT / "data",
         )
 
