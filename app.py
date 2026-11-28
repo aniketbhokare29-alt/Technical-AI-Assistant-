@@ -88,16 +88,11 @@ with st.sidebar:
     st.markdown("## 💡 Technical AI Assistant")
     st.caption("Your Personal AI-Powered Technical Learning Companion")
     st.divider()
-    st.markdown("**Model**")
-    st.code(settings.gemini_model, language=None)
-    if settings.google_api_key:
-        st.success("Gemini API key is configured", icon="🔐")
-    else:
-        st.warning("Gemini API key is not configured", icon="🔑")
-        st.markdown(
-            "Copy `.env.example` to `.env`, then set `GOOGLE_API_KEY` to your "
-            "Google AI Studio key. Restart the app after saving."
-        )
+    st.markdown("**Ask, learn, and build**")
+    st.caption(
+        "Explore technical ideas, get help with code, or add a PDF/TXT below "
+        "to ask questions about your own notes."
+    )
 
     st.divider()
     st.markdown("**Document knowledge base**")
